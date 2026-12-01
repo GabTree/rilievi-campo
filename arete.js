@@ -60,7 +60,10 @@ const ARETE = (() => {
   };
 
   const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
-  const opts = (list, empty = true) => (empty ? '<option value=""></option>' : "") +
+  const NUMERICHE = ["pericolo", "pericolo_post", "gravita"];
+  const W = "__scrivi";   // voce «✏️ scrivi…»: il menu diventa una casella di testo libero
+  const opts = (list, empty = true, emptyTxt = "") => (empty ? `<option value="">${esc(emptyTxt)}</option>` : "") +
+    (NUMERICHE.includes(list) ? "" : `<option value="${W}">✏️ scrivi…</option>`) +
     (L[list] || []).map((v) => `<option value="${esc(v)}">${esc(v)}</option>`).join("");
 
   /* ------------------------------------------------------------ UI */
@@ -75,16 +78,48 @@ const ARETE = (() => {
       }
       return `<label class="f">${label}</label><input type="text" data-a="${key}" list="${id}" autocomplete="off">`;
     }
-    return `<label class="f">${label}</label><select data-a="${key}">${opts(list)}</select>`;
+    const post = /^post_t[AR]$/.test(key);   // post intervento: vuoto = uguale al pre
+    return `<label class="f">${label}</label><select data-a="${key}"${NUMERICHE.includes(list) ? "" : " data-w"}>${opts(list, true, post ? "— come pre —" : "")}</select>`;
+  }
+  // testo libero: la casella scrive il suo valore come voce del menu, così il resto (raccolta, frequenze) non cambia
+  function setFree(sel, text, focus) {
+    let inp = sel.nextElementSibling && sel.nextElementSibling.classList.contains("awrap") ? sel.nextElementSibling : null;
+    if (!inp) {
+      inp = document.createElement("div");
+      inp.className = "awrap";
+      inp.innerHTML = `<input type="text" class="awt" placeholder="Scrivi…" autocomplete="off"><button type="button" class="awback" title="Torna all'elenco">≡</button>`;
+      sel.after(inp);
+      const t = inp.querySelector(".awt");
+      t.addEventListener("input", () => { putCustom(sel, t.value.trim()); sel.dispatchEvent(new Event("change")); });
+      inp.querySelector(".awback").addEventListener("click", () => { inp.remove(); sel.classList.remove("hidden"); putCustom(sel, ""); sel.value = ""; sel.dispatchEvent(new Event("change")); });
+    }
+    sel.classList.add("hidden");
+    const t = inp.querySelector(".awt");
+    t.value = text || "";
+    putCustom(sel, t.value.trim());
+    if (focus) t.focus();
+  }
+  function putCustom(sel, v) {
+    let o = sel.querySelector("option.custom");
+    if (!v) { if (o) o.remove(); sel.value = ""; return; }
+    if (!o) { o = document.createElement("option"); o.className = "custom"; sel.appendChild(o); }
+    o.value = v; o.textContent = v; sel.value = v;
+  }
+  function bindFree(root) {
+    root.querySelectorAll("select[data-w]").forEach((sel) => {
+      if (sel._w) return; sel._w = true;
+      sel.addEventListener("change", () => { if (sel.value === W) setFree(sel, "", true); });
+    });
   }
   const numField = (key, label, ph = "") =>
     `<label class="f">${label}</label><input type="number" inputmode="decimal" step="any" data-a="${key}" placeholder="${ph}">`;
 
-  function freqOptions(tipo, which) {
-    const f = (L.frequenze[tipo] || {})[which] || [];
+  function freqOptions(tipo, which, emptyTxt = "") {
+    let f = (L.frequenze[tipo] || {})[which] || [];
+    if (!f.length && tipo) f = Array.from({ length: 7 }, () => "");   // tipo scritto a mano: solo le classi
     const variable = /pedoni|traffico/.test(tipo);
-    return '<option value=""></option>' + f.map((v, i) =>
-      `<option value="${i + 1}">${i + 1} · ${esc(v)}${variable ? " (indicativa)" : ""}</option>`).join("");
+    return `<option value="">${esc(emptyTxt)}</option>` + f.map((v, i) =>
+      `<option value="${i + 1}">${i + 1}${v ? " · " + esc(v) : ""}${v && variable ? " (indicativa)" : ""}</option>`).join("");
   }
   function bersHtml(tag) {
     const b = BERS[tag];
@@ -135,10 +170,11 @@ const ARETE = (() => {
       <details><summary>Prescrizioni</summary><div id="prescBox"></div><button type="button" class="iconbtn" id="addPresc">+ prescrizione</button></details>
       <label class="postchk"><input type="checkbox" data-a="post_on"> Valutazione post intervento</label>
       <div id="postBox" class="hidden"><details open><summary>Post intervento</summary>
-        <div class="muted">Lascia vuote le dimensioni che non cambiano.</div>
+        <div class="muted">Lascia vuote le voci che non cambiano (dimensioni, tipo di bersaglio e frequenza): valgono come il pre.</div>
         ${POSTDIM.map((f) => numField("pd_" + f.k, f.label, "come pre")).join("")}
         ${bersHtml("post")}
         ${PER.map((p, i) => selectField("PP" + i, p + " – P post", "pericolo_post")).join("")}</details></div>`;
+    bindFree(box);
     // la parte post intervento compare solo con la spunta
     const postChk = box.querySelector('[data-a="post_on"]');
     box._updPost = () => box.querySelector("#postBox").classList.toggle("hidden", !postChk.checked);
@@ -146,8 +182,13 @@ const ARETE = (() => {
     // frequenze dipendenti dal tipo
     box.querySelectorAll("select[data-freq]").forEach((s) => {
       const tipoSel = box.querySelector(`[data-a="${s.dataset.tipo}"]`);
-      const upd = () => { const v = s.value; s.innerHTML = freqOptions(tipoSel.value, s.dataset.freq); s.value = v; };
+      const post = /^post_/.test(s.dataset.tipo), preSel = post ? box.querySelector(`[data-a="${s.dataset.tipo.replace("post_", "pre_")}"]`) : null;
+      const upd = () => {
+        const v = s.value, tipo = tipoSel.value && tipoSel.value !== W ? tipoSel.value : post && preSel ? preSel.value : "";
+        s.innerHTML = freqOptions(tipo, s.dataset.freq, post ? "— come pre —" : ""); s.value = v;
+      };
       tipoSel.addEventListener("change", upd);
+      if (preSel) preSel.addEventListener("change", upd);
       upd();
     });
     box.querySelectorAll(".addrow").forEach((b) => b.addEventListener("click", () => {
@@ -159,11 +200,14 @@ const ARETE = (() => {
     box.querySelector("#addPresc").addEventListener("click", () => {
       if (np >= 4) return;
       box.querySelector("#prescBox").insertAdjacentHTML("beforeend", prescRow(np++));
+      bindFree(box);
     });
     box._resetPresc = () => { np = 0; box.querySelector("#prescBox").innerHTML = ""; };
   }
 
   function reset(box, remembered = {}) {
+    box.querySelectorAll(".awrap").forEach((w) => w.remove());
+    box.querySelectorAll("select[data-w]").forEach((sel) => { sel.classList.remove("hidden"); const o = sel.querySelector("option.custom"); if (o) o.remove(); });
     box.querySelectorAll("[data-a]").forEach((e) => {
       if (e.type === "checkbox") e.checked = false; else e.value = "";
     });
@@ -181,7 +225,11 @@ const ARETE = (() => {
     reset(box, {});
     const np = Object.keys(a).reduce((m, k) => { const x = k.match(/^pr(\d+)_/); return x ? Math.max(m, +x[1] + 1) : m; }, 0);
     for (let i = 0; i < np; i++) box.querySelector("#addPresc").click();
-    const setv = (e, v) => { if (e.type === "checkbox") e.checked = !!v; else e.value = v ?? ""; };
+    const setv = (e, v) => {
+      if (e.type === "checkbox") { e.checked = !!v; return; }
+      e.value = v ?? "";
+      if (e.tagName === "SELECT" && e.hasAttribute("data-w") && v && e.value !== String(v)) setFree(e, v, false);
+    };
     // prima i tipi di bersaglio (da cui dipendono le frequenze), poi tutto il resto
     box.querySelectorAll('[data-a$="_tA"], [data-a$="_tR"]').forEach((e) => { setv(e, a[e.dataset.a]); e.dispatchEvent(new Event("change")); });
     box.querySelectorAll("[data-a]").forEach((e) => { if (e.dataset.a in a) { setv(e, a[e.dataset.a]); e.dispatchEvent(new Event("change")); } });
@@ -372,10 +420,15 @@ const ARETE = (() => {
     const per = (key, sez) => PER.forEach((nm, i) => add(sez, nm, num(a[key + i] || "")));
     per("P", "Pericolo – pre intervento");
     const bers = (tag, sez) => {
-      const b = BERS[tag];
-      add(sez, "Bersaglio albero", a[`${tag}_tA`]); add(sez, "Frequenza albero", freq(a[`${tag}_tA`], b.la, Number(a[`${tag}_fA`]) || 0));
+      const b = BERS[tag], post = tag === "post";
+      // post intervento: le voci lasciate vuote valgono come il pre
+      const g = (k) => { const v = a[`${tag}_${k}`]; return v || !post ? [v, ""] : [a[`pre_${k}`], a[`pre_${k}`] ? " (come pre)" : ""]; };
+      const [tA, cA] = g("tA"), [fA, cfA] = g("fA"), [tR, cR] = g("tR"), [fR, cfR] = g("fR");
+      add(sez, "Bersaglio albero", tA ? tA + cA : "");
+      const fa = freq(tA, b.la, Number(fA) || 0); add(sez, "Frequenza albero", fa ? fa + cfA : "");
       if (tag === "pre") add(sez, "Moltiplicatore", num(a.pre_m || ""));
-      add(sez, "Bersaglio rami", a[`${tag}_tR`]); add(sez, "Frequenza rami", freq(a[`${tag}_tR`], b.lr, Number(a[`${tag}_fR`]) || 0));
+      add(sez, "Bersaglio rami", tR ? tR + cR : "");
+      const fr = freq(tR, b.lr, Number(fR) || 0); add(sez, "Frequenza rami", fr ? fr + cfR : "");
     };
     bers("pre", "Bersaglio – pre intervento");
     for (let i = 0; i < 4; i++) {
@@ -418,6 +471,7 @@ const ARETE = (() => {
 
   async function init() {
     L = await (await fetch("arete_lists.json")).json();
+    if (L.conflitti) L.conflitti = L.conflitti.filter((x) => x !== "altro");   // c'è «✏️ scrivi…»
   }
 
   return { init, build, reset, fill, collect, makeXlsx, dataXlsx, dataRows, checkTemplate, specie: () => (L ? L.specie : []) };

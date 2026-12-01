@@ -2,14 +2,14 @@
 <html lang="it">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
 <meta name="theme-color" content="#2e5e3e">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="RilieviCampo">
 <link rel="manifest" href="manifest.webmanifest">
-<link rel="stylesheet" href="vendor/leaflet.css?v=0.6.0">
+<link rel="stylesheet" href="vendor/leaflet.css?v=0.6.1">
 <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
 <link rel="icon" href="icons/icon-192.png">
 <title>Rilievi di Campo-GabTree</title>
@@ -139,12 +139,34 @@
   .thumbs img { cursor: zoom-in; }
   .scanbtn { margin-left: 6px; border: 1px solid var(--verde); background: #fff; color: var(--verde); border-radius: 10px; font-size: 12px; font-weight: 700; padding: 2px 8px; vertical-align: middle; }
   .copybtn { width: 100%; border: 1px dashed var(--verde); background: var(--chiaro); color: var(--verde); border-radius: 12px; padding: 10px; font-weight: 700; font-size: 15px; margin-bottom: 4px; }
+  html { touch-action: manipulation; -webkit-text-size-adjust: 100%; }
+  input, select, textarea { font-size: 16px !important; }   /* sotto i 16 px iPhone ingrandisce la pagina da solo */
+  body.noscroll { overflow: hidden; }
+  .mapwrap { position: relative; }
+  .mapwrap.full { position: fixed; inset: 0; z-index: 1300; background: #fff; padding: 0; }
+  .mapwrap.full .minimap { height: 100%; border-radius: 0; margin: 0; }
+  .mapwrap .mapbtn { top: 8px; right: 8px; }
+  .mapwrap .mapbtn2 { top: 60px; }
+  .mapwrap.full .mapbtn { top: calc(10px + env(safe-area-inset-top)); }
+  .mapwrap.full .mapbtn2 { top: calc(62px + env(safe-area-inset-top)); }
+  .fmdone { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(18px + var(--safe-bot)); z-index: 600; border: 0; border-radius: 24px; background: var(--verde); color: #fff; font-weight: 800; font-size: 17px; padding: 13px 30px; box-shadow: 0 2px 10px rgba(0,0,0,.35); }
+  .camzoom { position: absolute; left: 50%; transform: translateX(-50%); bottom: 12px; display: flex; gap: 8px; background: rgba(0,0,0,.35); padding: 5px; border-radius: 22px; }
+  .camzoom button { width: 44px; height: 44px; border-radius: 50%; border: 0; background: rgba(255,255,255,.15); color: #fff; font-weight: 800; font-size: 13px; }
+  .camzoom button.on { background: #fff; color: #000; }
+  .cam-view { touch-action: none; }
+  .thumbs .lrow { display: flex; gap: 4px; margin-top: 4px; align-items: stretch; }
+  .thumbs .lrow .lchip { flex: 0 0 36px; width: 36px; justify-content: center; padding: 2px; margin: 0; min-height: 36px; }
+  .thumbs .lrow .ltext { flex: 1 1 auto; min-width: 0; margin: 0; padding: 4px 6px; border: 1px solid var(--bordo); }
+  .awrap { display: flex; gap: 6px; }
+  .awrap .awt { flex: 1 1 auto; min-width: 0; }
+  .awrap .awback { flex: 0 0 44px; border: 1px solid var(--verde); background: #fff; color: var(--verde); border-radius: 10px; font-weight: 800; font-size: 18px; }
+  .lplus { font-size: 18px; color: var(--verde); font-weight: 800; }
   #btnFormBack.armed { background: var(--rosso); color: #fff; }
   .postchk { display: flex; align-items: center; gap: 10px; margin: 14px 0 6px; padding: 12px; border: 2px solid var(--verde); border-radius: 12px; font-weight: 700; color: var(--verde); }
   .postchk input { width: 22px; height: 22px; }
   .lico { width: 22px; height: 22px; flex: 0 0 22px; display: inline-block; }
   .pw { position: relative; }
-  .lbadge { position: absolute; bottom: 5px; right: 5px; width: 30px; height: 30px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; pointer-events: none; }
+  .lbadge { position: absolute; top: 5px; right: 5px; width: 30px; height: 30px; border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.35); display: flex; align-items: center; justify-content: center; pointer-events: none; }
   .lbadge .lico { width: 24px; height: 24px; flex-basis: 24px; }
   .thumbs .lchip { width: 100%; display: flex; align-items: center; gap: 4px; margin-top: 4px; padding: 3px 6px; border: 1px solid var(--bordo); border-radius: 8px; background: #fff; color: var(--testo); font-size: 12px; min-height: 30px; text-align: left; }
   .thumbs .lchip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -362,8 +384,11 @@
   <div class="card">
     <label class="f">Posizione GPS</label>
     <div id="gpsInfo" class="muted">In attesa del GPS…</div>
-    <div id="formMap" class="minimap"></div>
-    <div class="muted" id="formMapHint">Se il GPS non è preciso, trascina il pallino verde sull'albero.</div>
+    <div id="formMapWrap" class="mapwrap"><div id="formMap" class="minimap"></div>
+      <button type="button" class="mapbtn" id="btnFmFull" title="Ingrandisci la mappa">⤢</button>
+      <button type="button" class="mapbtn mapbtn2 hidden" id="btnFmMe" title="La mia posizione">◎</button>
+      <button type="button" class="fmdone hidden" id="btnFmDone">✓ Fatto</button></div>
+    <div class="muted" id="formMapHint">Se il GPS non è preciso, trascina il pallino verde o tieni premuto sul punto giusto.</div>
     <div class="row" style="margin-top:8px">
       <button class="iconbtn" id="btnGpsFix">Fissa posizione</button>
       <a class="iconbtn hidden" id="lnkMaps" target="_blank" rel="noopener" style="text-align:center;text-decoration:none">Apri in Maps</a>
@@ -425,6 +450,7 @@
       <svg class="cam-arrow" id="camArrow" viewBox="-50 -50 100 100"></svg>
     </div>
     <div class="pill count" id="camCount">0 foto</div>
+    <div class="camzoom hidden" id="camZoom"></div>
   </div>
   <div class="cam-bottom">
     <button class="cam-btn on" id="btnArrow">Freccia N: sì</button>
@@ -640,19 +666,19 @@
 <div class="toast" id="toast"></div>
 <div id="errBanner" class="hidden"></div>
 
-<script src="config.js?v=0.6.0"></script>
-<script src="vendor/msal-browser.min.js?v=0.6.0"></script>
-<script src="vendor/piexif.js?v=0.6.0"></script>
-<script src="vendor/jszip.min.js?v=0.6.0"></script>
-<script src="vendor/docx.min.js?v=0.6.0"></script>
-<script src="vendor/qrcode.js?v=0.6.0"></script>
-<script src="vendor/leaflet.js?v=0.6.0"></script>
-<script src="arete.js?v=0.6.0"></script>
-<script src="output.js?v=0.6.0"></script>
-<script src="install.js?v=0.6.0"></script>
-<script src="viewer.js?v=0.6.0"></script>
-<script src="tools.js?v=0.6.0"></script>
-<script src="app.js?v=0.6.0"></script>
-<script src="import.js?v=0.6.0"></script>
+<script src="config.js?v=0.6.1"></script>
+<script src="vendor/msal-browser.min.js?v=0.6.1"></script>
+<script src="vendor/piexif.js?v=0.6.1"></script>
+<script src="vendor/jszip.min.js?v=0.6.1"></script>
+<script src="vendor/docx.min.js?v=0.6.1"></script>
+<script src="vendor/qrcode.js?v=0.6.1"></script>
+<script src="vendor/leaflet.js?v=0.6.1"></script>
+<script src="arete.js?v=0.6.1"></script>
+<script src="output.js?v=0.6.1"></script>
+<script src="install.js?v=0.6.1"></script>
+<script src="viewer.js?v=0.6.1"></script>
+<script src="tools.js?v=0.6.1"></script>
+<script src="app.js?v=0.6.1"></script>
+<script src="import.js?v=0.6.1"></script>
 </body>
 </html>

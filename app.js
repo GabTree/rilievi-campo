@@ -3,7 +3,7 @@
  * salvataggio offline (IndexedDB) e sincronizzazione su OneDrive (Microsoft Graph). */
 "use strict";
 
-const APP_VERSION = "0.6.0";
+const APP_VERSION = "0.6.1";
 const CFG = window.APP_CONFIG || {};
 // errori imprevisti: mostrati in rosso in alto, per capire subito cosa non va
 function showErr(msg) {
@@ -489,19 +489,103 @@ function updateGpsUI() {
   a.classList.remove("hidden");
 }
 
+
+/* ------------------------------------------- Niente zoom della pagina (restano mappe, galleria e fotocamera) */
+const NoZoom = {
+  init() {
+    const ok = (t) => t && t.closest && t.closest(".leaflet-container, #viewer, #camera, #clino");
+    ["gesturestart", "gesturechange", "gestureend"].forEach((ev) => document.addEventListener(ev, (e) => { if (!ok(e.target)) e.preventDefault(); }, { passive: false }));
+    document.addEventListener("touchmove", (e) => { if (e.touches && e.touches.length > 1 && !ok(e.target)) e.preventDefault(); }, { passive: false });
+    let last = 0;   // doppio tocco che ingrandisce
+    document.addEventListener("touchend", (e) => {
+      const now = Date.now();
+      if (now - last < 300 && !ok(e.target) && !(e.target.closest && e.target.closest("input, textarea, select"))) e.preventDefault();
+      last = now;
+    }, { passive: false });
+  },
+};
+/* ------------------------------------------- Zoom e grandangolo della fotocamera del telefono */
+const CamZoom = {
+  track: null, caps: null, z: 1, wide: null, main: null, usingWide: false,
+  async setup(stream) {
+    this.track = stream.getVideoTracks()[0];
+    this.caps = this.track && this.track.getCapabilities ? this.track.getCapabilities() : {};
+    const st = this.track && this.track.getSettings ? this.track.getSettings() : {};
+    this.z = st.zoom || 1;
+    if (!this.usingWide) this.main = st.deviceId || this.main;
+    if (!this.wide && navigator.mediaDevices.enumerateDevices) {
+      // iPhone: la fotocamera grandangolare (0,5×) è un dispositivo a parte
+      const devs = (await navigator.mediaDevices.enumerateDevices()).filter((d) => d.kind === "videoinput");
+      const w = devs.find((d) => /ultra|grandangolo|wide/i.test(d.label) && !/front|anterior|frontale/i.test(d.label) && !/dual|triple|tripla|doppia/i.test(d.label));
+      this.wide = w ? w.deviceId : null;
+    }
+    this.render();
+  },
+  zr() { return this.caps && this.caps.zoom ? this.caps.zoom : null; },
+  steps() {
+    const r = this.zr(), out = [];
+    if (this.wide || (r && r.min < 1)) out.push(0.5);
+    if (r || this.wide) out.push(1);
+    if (r) [2, 3, 5].forEach((v) => { if (v <= r.max) out.push(v); });
+    return out;
+  },
+  render() {
+    const box = $("#camZoom");
+    const st = this.steps();
+    box.classList.toggle("hidden", st.length < 2);
+    const cur = this.usingWide ? 0.5 : this.z;
+    box.innerHTML = st.map((v) => `<button type="button" data-z="${v}" class="${Math.abs(cur - v) < 0.15 || (v === 1 && !this.usingWide && cur > 0.9 && cur < 1.5) ? "on" : ""}">${String(v).replace(".", ",")}×</button>`).join("");
+    box.querySelectorAll("button").forEach((b) => b.addEventListener("click", () => this.go(Number(b.dataset.z))));
+  },
+  async apply(z) {
+    const r = this.zr();
+    if (!r || !this.track) return;
+    z = Math.max(r.min, Math.min(r.max, z));
+    try { await this.track.applyConstraints({ advanced: [{ zoom: z }] }); this.z = z; } catch (e) {}
+  },
+  async go(v) {
+    const r = this.zr();
+    if (v < 1 && !(r && r.min < 1) && this.wide && !this.usingWide) { this.usingWide = true; await Cam.switchTo(this.wide); this.render(); return; }
+    if (v >= 1 && this.usingWide) { this.usingWide = false; await Cam.switchTo(this.main); }
+    await this.apply(v);
+    this.render();
+  },
+  bind() {
+    // pizzico con due dita sull'anteprima = zoom della fotocamera
+    const el = $(".cam-view");
+    let d0 = 0, z0 = 1;
+    const dist = (t) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    el.addEventListener("touchstart", (e) => { if (e.touches.length === 2) { d0 = dist(e.touches); z0 = this.z; } }, { passive: true });
+    el.addEventListener("touchmove", (e) => {
+      if (e.touches.length !== 2 || !d0) return;
+      e.preventDefault();
+      if (this.zr()) { this.apply(z0 * dist(e.touches) / d0); clearTimeout(this._t); this._t = setTimeout(() => this.render(), 150); }
+    }, { passive: false });
+    el.addEventListener("touchend", () => { d0 = 0; });
+  },
+};
+
 /* -------------------------------------------------------- Fotocamera */
 const Cam = {
   stream: null,
-  async open() {
+  async open(deviceId) {
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: "environment" }, width: { ideal: 4032 }, height: { ideal: 3024 } }, audio: false,
-      });
+      const video = { width: { ideal: 4032 }, height: { ideal: 3024 } };
+      if (deviceId) video.deviceId = { exact: deviceId }; else video.facingMode = { ideal: "environment" };
+      this.stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
     } catch (e) { toast("Fotocamera non disponibile: " + e.message); return false; }
     const v = $("#video");
     v.srcObject = this.stream;
     await v.play().catch(() => {});
+    if (!deviceId) { CamZoom.usingWide = false; }
+    CamZoom.setup(this.stream).catch(() => {});
     return true;
+  },
+  async switchTo(id) {
+    if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
+    const keepWide = CamZoom.usingWide;
+    await this.open(id);
+    CamZoom.usingWide = keepWide;
   },
   close() {
     if (this.stream) this.stream.getTracks().forEach((t) => t.stop());
@@ -624,6 +708,49 @@ TreeMap.prototype.set = function (lat, lon, center) {
   if (center) this.map.setView(ll, Math.max(this.map.getZoom(), 19));
 };
 TreeMap.prototype.refresh = function () { if (this.map) setTimeout(() => this.map.invalidateSize(), 60); };
+// tenendo premuto su un punto della mappa il pallino si sposta lì
+TreeMap.prototype.enableHold = function () {
+  if (!this.map || this._hold) return;
+  this._hold = true;
+  this.map.on("contextmenu", (e) => {
+    if (e.originalEvent) e.originalEvent.preventDefault();
+    this.set(e.latlng.lat, e.latlng.lng, false);
+    try { navigator.vibrate && navigator.vibrate(30); } catch (x) {}
+    this.onMove && this.onMove(e.latlng.lat, e.latlng.lng);
+  });
+};
+// pallini delle altre piante: quelle del progetto con il suo colore, le altre grigie
+TreeMap.prototype.showOthers = async function (exceptId, project) {
+  this.ensure();
+  if (!this.map) return;
+  if (!this.others) this.others = L.layerGroup().addTo(this.map);
+  this.others.clearLayers();
+  const list = (await DB.all()).filter((r) => r.id !== exceptId && hasPos(r));
+  list.forEach((r) => {
+    const same = project && r.lavoro === project;
+    L.circleMarker([r.posizione.lat, r.posizione.lon], { radius: same ? 6 : 4, weight: 1.5, color: same ? "#1b1b1b" : "#666",
+      fillColor: same ? prjColor(r.lavoro) : "#9e9e9e", fillOpacity: same ? 0.95 : 0.6, interactive: false }).addTo(this.others);
+  });
+  if (this.pin) this.pin.setZIndexOffset(1000);
+};
+const FormMapFull = {
+  on: false,
+  toggle(v) {
+    this.on = v === undefined ? !this.on : v;
+    $("#formMapWrap").classList.toggle("full", this.on);
+    document.body.classList.toggle("noscroll", this.on);
+    $("#btnFmFull").textContent = this.on ? "✕" : "⤢";
+    $("#btnFmMe").classList.toggle("hidden", !this.on);
+    $("#btnFmDone").classList.toggle("hidden", !this.on);
+    formMap.refresh();
+    if (formMap.pin) setTimeout(() => formMap.map.panTo(formMap.pin.getLatLng()), 120);
+  },
+  me() {
+    const f = GPS.current ? GPS.current() : GPS.last;
+    if (f && formMap.map) formMap.map.setView([f.lat, f.lon], Math.max(formMap.map.getZoom(), 19));
+    else { GPS.start(); toast("Cerco la tua posizione…"); }
+  },
+};
 
 const formMap = new TreeMap("formMap", (lat, lon) => {
   if (!draft) return;
@@ -631,7 +758,7 @@ const formMap = new TreeMap("formMap", (lat, lon) => {
   $("#formMapHint").innerHTML = 'Posizione spostata a mano. <a href="#" id="lnkBackGps">Torna al GPS</a>';
   $("#lnkBackGps").addEventListener("click", (e) => {
     e.preventDefault(); draft.posManuale = null;
-    $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde sull'albero.";
+    $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde o tieni premuto sul punto giusto.";
     const f = GPS.current(); if (f) formMap.set(f.lat, f.lon, true);
   });
 });
@@ -717,7 +844,7 @@ async function openForm(project) {
   $("#btnClino").classList.toggle("hidden", !S.clino);
   GPS.fixed = null; GPS.best = null; GPS.start();
   $("#gpsInfo").textContent = "In attesa del GPS…";
-  $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde sull'albero.";
+  $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde o tieni premuto sul punto giusto.";
   $("#lnkMaps").classList.add("hidden");
   $("#formErr").textContent = ""; $("#dupWarn").classList.add("hidden");
   renderThumbs();
@@ -726,7 +853,9 @@ async function openForm(project) {
   await setProtocollo(S.protocollo === "ARETE" ? "ARETE" : "SIA");
   show("form");
   formMap._centered = false;
-  formMap.ensure(); formMap.refresh();
+  formMap.ensure(); formMap.enableHold(); formMap.refresh();
+  FormMapFull.on && FormMapFull.toggle(false);
+  setTimeout(() => formMap.showOthers(draft && draft.id, $("#fLavoro") ? $("#fLavoro").value.trim() : ""), 200);
   setTimeout(() => { const f = GPS.current(); if (f) { updateGpsUI(); formMapFollowGps(f); } }, 150);
   updateNamePreview();
 }
@@ -751,7 +880,7 @@ async function loadIntoForm(t, edit) {
     $("#formMapHint").innerHTML = (edit ? "Posizione salvata nel rilievo. " : "Posizione presa dall'elenco importato. ") + '<a href="#" id="lnkBackGps">Usa la mia posizione GPS</a>';
     $("#lnkBackGps").addEventListener("click", (e) => {
       e.preventDefault(); draft.posManuale = null;
-      $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde sull'albero.";
+      $("#formMapHint").textContent = "Se il GPS non è preciso, trascina il pallino verde o tieni premuto sul punto giusto.";
       const f = GPS.current(); if (f) formMap.set(f.lat, f.lon, true);
     });
   }
@@ -798,7 +927,9 @@ const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<
 
 // etichette delle foto (finiscono nella didascalia della scheda Word: «Figura 3 – Colletto»).
 // Ordine: vista generale, poi le parti dal basso verso l'alto, poi anomalia e testo libero.
-const ETICHETTE = ["Vista generale", "Radici", "Colletto", "Fusto", "Castello", "Branca", "Ramo", "Chioma", "Anomalia", "Altro"];
+const ETICHETTE = ["Vista generale", "Radici", "Colletto", "Fusto", "Castello", "Branca", "Ramo", "Chioma", "Anomalia"];
+// vecchi rilievi con «Altro» (solo testo): il testo diventa la nota della foto
+function lblNorm(f) { if (f && f.etichettaAltro) { f.nota = f.nota || f.etichetta || ""; f.etichetta = ""; delete f.etichettaAltro; } return f; }
 // piccolo albero stilizzato, sempre uguale, con evidenziata la parte fotografata
 function lblIcon(nome) {
   const n = nome === "Difetto" ? "Anomalia" : nome;   // i rilievi vecchi con «Difetto»
@@ -820,8 +951,8 @@ function lblIcon(nome) {
 const lblNome = (e) => (e === "Difetto" ? "Anomalia" : e);
 // icona sulla foto; per «Altro» niente icona, il testo libero sotto
 function lblBadge(f, on) {
+  lblNorm(f);
   if (!on || !f.etichetta) return "";
-  if (f.etichettaAltro) return "";
   const ic = lblIcon(f.etichetta);
   return ic ? `<span class="lbadge" title="${esc(lblNome(f.etichetta))}">${ic}</span>` : "";
 }
@@ -829,22 +960,18 @@ const LblPick = {
   i: -1,
   open(i) {
     this.i = i;
-    const cur = draft.foto[i] || {}, sel = cur.etichettaAltro ? "Altro" : lblNome(cur.etichetta || "");
-    $("#lblGrid").innerHTML = ETICHETTE.map((e) => `<button type="button" data-e="${e}" class="${sel === e ? "on" : ""}">${e === "Altro" ? `<span class="lico ltxt">Aa</span>` : lblIcon(e)}<span>${e}</span></button>`).join("");
+    const cur = lblNorm(draft.foto[i] || {}), sel = lblNome(cur.etichetta || "");
+    $("#lblGrid").innerHTML = ETICHETTE.map((e) => `<button type="button" data-e="${e}" class="${sel === e ? "on" : ""}">${lblIcon(e)}<span>${e}</span></button>`).join("");
     $("#lblGrid").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => this.set(b.dataset.e)));
     $("#lblPick").classList.remove("hidden");
   },
   set(e) {
     const f = draft.foto[this.i];
-    if (f) {
-      if (e === "Altro") { if (!f.etichettaAltro) f.etichetta = ""; f.etichettaAltro = true; }
-      else { f.etichetta = e; delete f.etichettaAltro; }
-    }
+    if (f) f.etichetta = e;
     this.close();
     renderThumbs();
-    if (e === "Altro") { const t = $(`#thumbs .ltext[data-i="${this.i}"]`); if (t) t.focus(); }
   },
-  clear() { const f = draft.foto[this.i]; if (f) { f.etichetta = ""; delete f.etichettaAltro; } this.close(); renderThumbs(); },
+  clear() { const f = draft.foto[this.i]; if (f) f.etichetta = ""; this.close(); renderThumbs(); },
   close() { $("#lblPick").classList.add("hidden"); },
   bind() {
     $("#lblNone").addEventListener("click", () => this.clear());
@@ -852,25 +979,26 @@ const LblPick = {
     $("#lblPick").addEventListener("click", (ev) => { if (ev.target.id === "lblPick") this.close(); });
   },
 };
+// testo della didascalia: «Colletto: carie a 2 m», solo «Colletto» o solo il testo
+function lblCaption(f) { lblNorm(f); return [f.etichetta ? lblNome(f.etichetta) : "", (f.nota || "").trim()].filter(Boolean).join(": "); }
 function renderThumbs() {
   const box = $("#thumbs");
   box.innerHTML = "";
   const lon = draft.etichetteOn !== false;
   draft.foto.forEach((p, i) => {
+    lblNorm(p);
     const d = document.createElement("div");
     d.className = "th";
     const url = URL.createObjectURL(p.thumb);
-    const chip = !lon ? "" : p.etichettaAltro
-      ? `<input class="ltext" data-i="${i}" maxlength="40" placeholder="scrivi l'etichetta…" value="${esc(p.etichetta || "")}"><button type="button" class="lchip lsmall" data-i="${i}">cambia</button>`
-      : `<button type="button" class="lchip" data-i="${i}">${p.etichetta ? lblIcon(p.etichetta) + `<span>${esc(lblNome(p.etichetta))}</span>` : "<span>＋ etichetta</span>"}</button>`;
-    d.innerHTML = `<div class="pw"><img src="${url}" data-i="${i}">${lblBadge(p, lon)}</div><button class="del" data-i="${i}">×</button>
-      ${chip}
+    const row = !lon ? "" : `<div class="lrow"><button type="button" class="lchip" data-i="${i}" title="Scegli l'icona">${p.etichetta ? lblIcon(p.etichetta) : '<span class="lplus">＋</span>'}</button><input class="ltext" data-i="${i}" maxlength="60" placeholder="Aa" value="${esc(p.nota || "")}"></div>`;
+    d.innerHTML = `<div class="pw"><img src="${url}" data-i="${i}"></div><button class="del" data-i="${i}">×</button>
+      ${row}
       ${S.gradiFoto ? `<div class="cap">${p.heading !== null && p.heading !== undefined ? Math.round(p.heading) + "° " + cardinal(p.heading) : "senza bussola"}${p.compassBad ? " ⚠" : ""}</div>` : ""}`;
     box.appendChild(d);
   });
   box.querySelectorAll("img").forEach((im) => im.addEventListener("click", () => Viewer.open(draft.foto, Number(im.dataset.i))));
   box.querySelectorAll(".lchip").forEach((b) => b.addEventListener("click", () => LblPick.open(Number(b.dataset.i))));
-  box.querySelectorAll(".ltext").forEach((t) => t.addEventListener("input", () => { draft.foto[Number(t.dataset.i)].etichetta = t.value.trim(); }));
+  box.querySelectorAll(".ltext").forEach((t) => t.addEventListener("input", () => { draft.foto[Number(t.dataset.i)].nota = t.value; }));
   box.querySelectorAll(".del").forEach((b) => b.addEventListener("click", () => { draft.foto.splice(Number(b.dataset.i), 1); renderThumbs(); }));
   $("#camCount").textContent = `${draft.foto.length} foto`;
 }
@@ -1645,7 +1773,7 @@ async function openDetail(id) {
   $("#detKv").innerHTML = kv.filter((x) => x[1]).map(([k, v]) => `<div>${k}</div><div>${esc(v)}</div>`).join("");
   const lon = r.etichetteOn !== false;
   $("#detThumbs").innerHTML = r.foto.map((f, i) => `<div class="th"><div class="pw"><img src="${URL.createObjectURL(f.thumb || f.arrow || f.clean)}" data-i="${i}">${lblBadge(f, lon)}</div>
-    ${lon && f.etichetta && f.etichettaAltro ? `<div class="cap ltxtcap">${esc(f.etichetta)}</div>` : ""}
+    ${lon && (lblNorm(f).nota || "").trim() ? `<div class="cap ltxtcap">${esc(f.nota.trim())}</div>` : ""}
     ${S.gradiFoto && f.heading !== null && f.heading !== undefined ? `<div class="cap">${Math.round(f.heading)}° ${cardinal(f.heading)}</div>` : ""}</div>`).join("");
   $("#detThumbs").querySelectorAll("img").forEach((im) => im.addEventListener("click", () => Viewer.open(r.foto, Number(im.dataset.i))));
   show("detail");
@@ -1801,6 +1929,11 @@ async function main() {
   $("#btnAreteHelp").addEventListener("click", (e) => { e.preventDefault(); $("#areteHelp").classList.toggle("hidden"); });
   bindSeg("segGradi", (v) => { S.gradiFoto = v === "1"; saveSettings(); setSeg("segGradi", v); });
   Viewer.bind(); LblPick.bind();
+  $("#btnFmFull").addEventListener("click", () => FormMapFull.toggle());
+  $("#btnFmDone").addEventListener("click", () => FormMapFull.toggle(false));
+  $("#btnFmMe").addEventListener("click", () => FormMapFull.me());
+  ["fLavoroSel", "fLavoro"].forEach((id) => $("#" + id) && $("#" + id).addEventListener("change", () => draft && formMap.showOthers(draft.id, $("#fLavoro").value.trim())));
+  NoZoom.init(); CamZoom.bind();
   $("#intAdd").addEventListener("change", (e) => { addIntervento(e.target.value); e.target.value = ""; });
   $("#fCpc").addEventListener("change", () => applyRicontrollo(true));
   $("#btnCal").addEventListener("click", () => { const d = $("#fData"); try { d.showPicker(); } catch (e) { d.focus(); d.click(); } });

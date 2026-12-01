@@ -122,7 +122,11 @@ const OUT = (() => {
     const dirTxt = (f) => (f.heading !== null && f.heading !== undefined ? `direzione dello scatto ${Math.round(f.heading)}° ${cardinal(f.heading)}` : "");
     // didascalia: «Figura N», con la direzione dello scatto solo se attiva in Impostazioni → Bussola
     // etichetta solo se il rilievo è stato fatto con le etichette attive (così ogni progetto resta coerente)
-    const capTxt = (i, f) => [`Figura ${i}` + (f.etichetta && r.etichetteOn !== false ? " – " + f.etichetta : ""), typeof S !== "undefined" && S.gradiFoto ? dirTxt(f) : ""].filter(Boolean).join(" · ");
+    const lblT = (f) => (typeof lblCaption === "function" ? lblCaption(f) : f.etichetta || "");
+    const capTxt = (i, f) => [`Figura ${i}` + (r.etichetteOn !== false && lblT(f) ? " – " + lblT(f) : ""), typeof S !== "undefined" && S.gradiFoto ? dirTxt(f) : ""].filter(Boolean).join(" · ");
+    // la foto con etichetta «Vista generale» va per prima (prima pagina, Figura 1)
+    const vg = r.foto.findIndex((f) => f.etichetta === "Vista generale");
+    const foto = vg > 0 ? [r.foto[vg], ...r.foto.filter((_, i) => i !== vg)] : r.foto.slice();
     const nums = numeri(r).join(" · ") || "—";
     const isArete = r.protocollo === "ARETE";
     const protTxt = isArete ? "ARETÉ" : r.protocollo === "SIA" ? "SIA" : "";
@@ -154,17 +158,18 @@ const OUT = (() => {
     const q = W / 4;
     const bb = (p) => ({ top: p.t ? thin(VERDE) : none, bottom: p.b ? thin(VERDE) : none, left: p.l ? thin(VERDE) : none, right: p.r ? thin(VERDE) : none });
     const sumRow = (items, t, b) => new TableRow({ cantSplit: true, children: items.map(([l, v], i) => cell([
-      P(l.toUpperCase(), { size: 15, bold: true, color: VERDE, after: 20 }), P(dash(v), { bold: true, after: 0 })], q,
+      P(l.toUpperCase(), { size: 15, bold: true, color: VERDE, after: 20 }), P(l ? dash(v) : "", { bold: true, after: 0 })], q,
       { fill: VERDE_CHIARO, borders: bb({ t, b, l: i === 0, r: i === items.length - 1 }), mt: t ? 120 : 60, mb: b ? 120 : 60, v: VerticalAlign.TOP })) });
     const esito = new Table({ width: { size: W, type: WidthType.DXA }, columnWidths: [q, q, q, q], layout: TableLayoutType.FIXED, rows: [
       sumRow([["Data della valutazione", data], ["Pianta", nums], ["Specie", r.specie], ["Diametro / altezza", [r.diametro120 && r.diametro120 + " cm", r.altezza && r.altezza + " m"].filter(Boolean).join(" · ")]], true, false),
-      sumRow([["Protocollo", protTxt], ["Nuova CPC", cpcTxt], ["Progetto", r.lavoro], ["Rilevatore", r.operatore]], false, true),
+      sumRow(isArete ? [["Protocollo di valutazione", protTxt], ["Progetto", r.lavoro], ["Rilevatore", r.operatore], ["", ""]]
+        : [["Protocollo di valutazione", protTxt], ["Nuova CPC", cpcTxt], ["Progetto", r.lavoro], ["Rilevatore", r.operatore]], false, true),
     ] });
 
     // foto generale + mappa + QR
     const children = [esito, P("", { after: 120 })];
     // foto generale a sinistra, estratto satellitare (un po' più grande) a destra
-    const f1 = r.foto[0], CL = 4150, CR = W - CL;
+    const f1 = foto[0], CL = 4150, CR = W - CL;
     const left = f1 ? [new Paragraph({ children: [await img(fotoBlob(f1), 245, "jpg")] }), caption(capTxt(1, f1, "Vista generale"))] : [P("Nessuna foto", { color: GRIGIO })];
     let right = [P("Posizione non disponibile", { color: GRIGIO })];
     if (pos) {
@@ -180,11 +185,13 @@ const OUT = (() => {
       run(`${pos.lat.toFixed(6)}, ${pos.lon.toFixed(6)} (WGS84${pos.manuale ? ", posizione corretta a mano" : pos.acc ? ", ± " + Math.round(pos.acc) + " m" : ""}) · `),
       new ExternalHyperlink({ link: mapsUrl(pos), children: [new TextRun({ text: "apri in Google Maps", font: FONT, size: 21, color: "1A5FB4", underline: {} })] })] })] : "—";
     children.push(heading(1, "Dati generali"), kv([["Data della valutazione", data], ["Rilevatore", r.operatore], ["Progetto / committente", r.lavoro], ["Coordinate", coord]]));
-    children.push(heading(2, "Esemplare"), kv([["N. Greenspaces (gs.)", r.ngs], ["N. cartellino (cart.)", r.ncart], ["N. progressivo (rel.)", r.nprog],
+    // solo i numeri compilati
+    const numRows = [["N. Greenspaces (gs.)", r.ngs], ["N. cartellino (cart.)", r.ncart], ["N. progressivo (rel.)", r.nprog]].filter(([, v]) => String(v || "").trim());
+    children.push(heading(2, "Esemplare"), kv([...numRows,
       ["Specie", r.specie], ["Diametro a 120 cm", r.diametro120 ? r.diametro120 + " cm" : ""], ["Altezza", r.altezza ? r.altezza + " m" : ""]]));
     // 3. Valutazione: protocollo e CPC, note di campo, interventi, poi le voci spuntate con le loro note
     const val = [["Protocollo di valutazione", protTxt || "—"]];
-    if (isArete) val.push(["Classe di rischio", "vedi scheda ARETÉ allegata"]);
+    if (isArete) val.push(["Classe di rischio", "vedi scheda ARETÉ"]);
     else val.push(["Nuova CPC", r.cpc || "—"]);
     if (r.tipoValutazione === "Sorveglianza scavo") val.unshift(["Tipo di rilievo", "Sorveglianza scavo"]);
     const ip = r.interventiProposti || [];
@@ -205,7 +212,7 @@ const OUT = (() => {
     // documentazione fotografica: 2 per riga
     if (r.foto.length > 1) {
       children.push(heading(4, "Documentazione fotografica"));
-      const rest = r.foto.slice(1), rows = [];
+      const rest = foto.slice(1), rows = [];
       for (let i = 0; i < rest.length; i += 2) {
         const pair = rest.slice(i, i + 2);
         const cells = [];
